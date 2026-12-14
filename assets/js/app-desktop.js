@@ -37,12 +37,13 @@ function dayKeyOf(name) { return (name.match(/^(\d{4}-\d{2}-\d{2})/) || [])[1] |
 function monthKeyOf(name) { return (name.match(/^(\d{4}-\d{2})/) || [])[1] || ''; }
 
 let toastTimer = null;
-function toast(msg, ok = false) {
+function toast(msg, ok = false, persist = false) {
   const el = $('#toast');
   el.textContent = msg;
   el.classList.toggle('ok', ok);
   el.classList.add('show');
   clearTimeout(toastTimer);
+  if (persist) return;                    // 持久提示：由后续调用覆盖
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
@@ -257,6 +258,8 @@ function openEditor(entry) {
   state.snapshot = { body: $('#editorBody').value.trim(), source: $('#sourceInput').value.trim(), tags: [...state.tags], imgCount: state.newImages.length, type: state.currentType };
   resetPreview();
   $('#editor').classList.remove('hidden');
+  const sc = $('#editorScroll');
+  if (sc) sc.scrollTop = 0;
   setTimeout(() => $('#editorBody').focus(), 60);
 }
 
@@ -345,14 +348,23 @@ function renderImgStrip() {
 }
 
 async function onFilesPicked(files) {
-  for (const file of files) {
+  const list = Array.from(files || []).filter(f => /^image\//.test(f.type));
+  if (!list.length) return;
+  const total = list.length;
+  let done = 0, added = 0;
+  if (total > 1) toast(`正在处理 ${total} 张图片…`, false, true);
+  await mapPool(list, 3, async file => {
     try {
       const blob = await compressImage(file);
-      const url = URL.createObjectURL(blob);
-      state.newImages.push({ blob, url });
-    } catch { toast('图片处理失败：' + file.name); }
-  }
+      state.newImages.push({ blob, url: URL.createObjectURL(blob) });
+      added++;
+    } catch { /* 单张失败不中断整批 */ }
+    done++;
+    if (total > 1) toast(`正在处理 ${done}/${total} 张…`, false, true);
+  });
   renderImgStrip();
+  if (!added) { toast('图片处理失败，换张试试'); return; }
+  toast(`已添加 ${added} 张图片${added < total ? `（${total - added} 张失败）` : ''}`, true);
 }
 
 async function saveEntry() {
@@ -383,20 +395,30 @@ async function saveEntry() {
     const mdDir = `data/${year}`;
     let finalBody = body;
 
-    // 上传新图片：编号从该条目已有图片后顺延，避免覆盖原图（记录路径，写完后失效缓存）
-    const writtenImages = [];
+    // 上传新图片：编号从该条目已有图片后顺延，避免覆盖原图
     const imgStart = nextImageIndex(state.editing ? state.editing.body : '', stamp);
-    for (let i = 0; i < state.newImages.length; i++) {
-      const rel = `images/${stamp}-${imgStart + i}.jpg`;
-      const b64 = await fileToBase64(state.newImages[i].blob);
-      await DiaryAPI.writeFile(`${mdDir}/${rel}`, b64);
-      finalBody += `\n\n![图](${rel})`;
-      writtenImages.push(`${mdDir}/${rel}`);
-    }
-    DiaryAPI.invalidateImages(writtenImages);
+    const rels = state.newImages.map((_, i) => `images/${stamp}-${imgStart + i}.jpg`);
+    const written = [];
+    let uploaded = 0;
+    try {
+      if (rels.length > 1) btn.textContent = `上传 0/${rels.length}…`;
+      await mapPool(rels, 3, async (rel, i) => {
+        const path = `${mdDir}/${rel}`;
+        const res = await DiaryAPI.writeFile(path, await fileToBase64(state.newImages[i].blob));
+        written.push({ path, sha: (res && res.sha) || '' });
+        uploaded++;
+        if (rels.length > 1) btn.textContent = `上传 ${uploaded}/${rels.length}…`;
+      });
+      for (const rel of rels) finalBody += `\n\n![图](${rel})`;
 
-    const mdText = buildFrontmatter({ type, tags, source }, finalBody);
-    await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(mdText), sha);
+      const mdText = buildFrontmatter({ type, tags, source }, finalBody);
+      await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(mdText), sha);
+    } catch (err) {
+      // 写 md 失败 → 回滚刚上传的图片，避免仓库堆孤儿文件
+      await Promise.all(written.map(w => (w.sha ? DiaryAPI.deleteFile(w.path, w.sha).catch(() => {}) : null)));
+      throw err;
+    }
+    DiaryAPI.invalidateImages(written.map(w => w.path));
 
     if (state.editing) await cleanupOrphanImages(stamp, year, finalBody);
 
@@ -633,11 +655,15 @@ function bindEvents() {
     toast('已自动排版 ✨', true);
   });
 
-  // 图片选择
+  // 图片选择（可多选）
   $('#imgBtn').addEventListener('click', () => $('#fileInput').click());
-  $('#fileInput').addEventListener('change', e => {
-    onFilesPicked(e.target.files);
-    e.target.value = '';
+  const fileInput = $('#fileInput');
+  fileInput.addEventListener('change', () => {
+    /* 先把 FileList 快照成数组再清空 value：value='' 会让 live FileList 变空，
+       异步压缩循环只能读到第一张，表现为「一次只能加一张图」 */
+    const picked = Array.from(fileInput.files || []);
+    fileInput.value = '';
+    if (picked.length) onFilesPicked(picked);
   });
   $('#imgStrip').addEventListener('click', e => {
     const x = e.target.closest('.img-preview-x');
@@ -662,7 +688,7 @@ function bindEvents() {
   }));
   editorEl.addEventListener('drop', e => {
     if (e.dataTransfer?.files?.length) {
-      onFilesPicked(e.dataTransfer.files);
+      onFilesPicked(Array.from(e.dataTransfer.files));
     }
   });
 

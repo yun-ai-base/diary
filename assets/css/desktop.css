@@ -580,6 +580,15 @@ code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.9em; bac
   overflow: hidden;
 }
 @keyframes modal-in { from { opacity: 0; transform: translateY(28px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+/* 中部滚动区：配图再多也只在内部滚动，底部按钮永不被裁掉 */
+.editor-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex; flex-direction: column;   /* 保持原本「子元素撑满宽度」的表现 */
+}
 .editor-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 20px 24px 0;
@@ -680,7 +689,11 @@ code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.9em; bac
 .source-row .field { width: auto; flex: 1; }
 
 /* 图片预览条 */
-.img-strip { display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 24px 0; }
+.img-strip {
+  display: flex; flex-wrap: wrap; gap: 10px; padding: 14px 24px 0;
+  max-height: 200px; overflow-y: auto;   /* 多图时内部滚动，不顶掉底栏 */
+  overscroll-behavior: contain;
+}
 .img-preview {
   position: relative;
   width: 88px; height: 88px;
@@ -721,7 +734,10 @@ code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.9em; bac
 
 .editor-foot {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 18px 24px 22px;
+  padding: 16px 24px 20px;
+  flex: 0 0 auto;
+  border-top: 1px solid var(--border);
+  background: linear-gradient(to bottom, rgba(20,18,52,0.55), rgba(20,18,52,0.9));
 }
 
 /* ---- 设置弹窗 ---- */

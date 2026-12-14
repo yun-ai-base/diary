@@ -93,26 +93,30 @@
       <button class="preview-btn" id="previewBtn" title="切换预览">👁 预览</button>
       <button class="icon-btn" id="editorClose">✕</button>
     </div>
-    <div class="type-picker" id="typePicker"></div>
-    <textarea id="editorBody" class="editor-body" placeholder="写点什么…" autocapitalize="sentences"></textarea>
-    <div id="editorPreview" class="editor-preview hidden"></div>
-    <div class="meta-row">
-      <input id="tagInput" class="tag-input" placeholder="标签，回车添加" autocomplete="off">
+    <div class="editor-scroll" id="editorScroll">
+      <div class="type-picker" id="typePicker"></div>
+      <textarea id="editorBody" class="editor-body" placeholder="写点什么…" autocapitalize="sentences"></textarea>
+      <div id="editorPreview" class="editor-preview hidden"></div>
+      <div class="meta-row">
+        <input id="tagInput" class="tag-input" placeholder="标签，回车添加" autocomplete="off">
+      </div>
+      <div class="chips" id="tagChips"></div>
+      <div class="source-row hidden" id="sourceRow">
+        <input id="sourceInput" class="field" placeholder="出处 / 作者（名句类）" autocomplete="off">
+      </div>
+      <div class="img-strip" id="imgStrip"></div>
     </div>
-    <div class="chips" id="tagChips"></div>
-    <div class="source-row hidden" id="sourceRow">
-      <input id="sourceInput" class="field" placeholder="出处 / 作者（名句类）" autocomplete="off">
-    </div>
-    <div class="img-strip" id="imgStrip"></div>
-    <div class="img-btns">
-      <button class="btn-ghost" id="autoBtn">✨ 自动排版</button>
-      <button class="btn-ghost" id="cameraBtn">📷 拍照</button>
-      <button class="btn-ghost" id="albumBtn">🖼 相册</button>
-      <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
-      <input type="file" id="albumInput" accept="image/*" multiple hidden>
-    </div>
-    <div class="editor-foot">
-      <button class="btn-primary btn-block btn-save" id="saveBtn">保存</button>
+    <div class="editor-bottom">
+      <div class="img-btns">
+        <button class="btn-ghost" id="autoBtn">✨ 自动排版</button>
+        <button class="btn-ghost" id="cameraBtn">📷 拍照</button>
+        <button class="btn-ghost" id="albumBtn" title="可一次选多张">🖼 相册 · 多选</button>
+        <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
+        <input type="file" id="albumInput" accept="image/*" multiple hidden>
+      </div>
+      <div class="editor-foot">
+        <button class="btn-primary btn-block btn-save" id="saveBtn">保存</button>
+      </div>
     </div>
   </div>
 </div>

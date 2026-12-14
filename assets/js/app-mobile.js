@@ -34,12 +34,13 @@ function dayKeyOf(name) { return (name.match(/^(\d{4}-\d{2}-\d{2})/) || [])[1] |
 function monthKeyOf(name) { return (name.match(/^(\d{4}-\d{2})/) || [])[1] || ''; }
 
 let toastTimer = null;
-function toast(msg, ok = false) {
+function toast(msg, ok = false, persist = false) {
   const el = $('#toast');
   el.textContent = msg;
   el.classList.toggle('ok', ok);
   el.classList.add('show');
   clearTimeout(toastTimer);
+  if (persist) return;                    // 持久提示：由后续调用覆盖
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
@@ -238,7 +239,10 @@ function openEditor(entry) {
   state.snapshot = { body: $('#editorBody').value.trim(), source: $('#sourceInput').value.trim(), tags: [...state.tags], imgCount: state.newImages.length, type: state.currentType };
   resetPreview();
   $('#editor').classList.remove('hidden');
-  setTimeout(() => $('#editorBody').focus(), 300);
+  const sc = $('#editorScroll');
+  if (sc) sc.scrollTop = 0;
+  // 触屏设备不自动抢焦点，否则软键盘立刻弹起把配图/保存按钮顶到屏幕外
+  if (!('ontouchstart' in window)) setTimeout(() => $('#editorBody').focus(), 80);
 }
 
 /* 预览切换：编辑/预览互斥显示 */
@@ -315,13 +319,24 @@ function renderImgStrip() {
 }
 
 async function onFilesPicked(files) {
-  for (const file of files) {
+  const list = Array.from(files || []).filter(f => /^image\//.test(f.type));
+  if (!list.length) return;
+  const total = list.length;
+  let done = 0, added = 0;
+  if (total > 1) toast(`正在处理 ${total} 张图片…`, false, true);
+  // 并发压缩（限制并发数，避免大图把手机内存打满）
+  await mapPool(list, 3, async file => {
     try {
       const blob = await compressImage(file);
       state.newImages.push({ blob, url: URL.createObjectURL(blob) });
-    } catch { toast('图片处理失败'); }
-  }
+      added++;
+    } catch { /* 单张失败不中断整批 */ }
+    done++;
+    if (total > 1) toast(`正在处理 ${done}/${total} 张…`, false, true);
+  });
   renderImgStrip();
+  if (!added) { toast('图片处理失败，换张试试'); return; }
+  toast(`已添加 ${added} 张图片${added < total ? `（${total - added} 张失败）` : ''}`, true);
 }
 
 async function saveEntry() {
@@ -347,17 +362,29 @@ async function saveEntry() {
     }
     const mdDir = `data/${year}`;
     let finalBody = body;
-    // 上传新图片：编号从该条目已有图片后顺延，避免覆盖原图（记录路径，写完后失效缓存）
-    const writtenImages = [];
+    // 上传新图片：编号从该条目已有图片后顺延，避免覆盖原图
     const imgStart = nextImageIndex(state.editing ? state.editing.body : '', stamp);
-    for (let i = 0; i < state.newImages.length; i++) {
-      const rel = `images/${stamp}-${imgStart + i}.jpg`;
-      await DiaryAPI.writeFile(`${mdDir}/${rel}`, await fileToBase64(state.newImages[i].blob));
-      finalBody += `\n\n![图](${rel})`;
-      writtenImages.push(`${mdDir}/${rel}`);
+    const rels = state.newImages.map((_, i) => `images/${stamp}-${imgStart + i}.jpg`);
+    const written = [];
+    let uploaded = 0;
+    try {
+      if (rels.length > 1) btn.textContent = `上传 0/${rels.length}…`;
+      // 并发上传（限 3 路），比逐张串行快很多
+      await mapPool(rels, 3, async (rel, i) => {
+        const path = `${mdDir}/${rel}`;
+        const res = await DiaryAPI.writeFile(path, await fileToBase64(state.newImages[i].blob));
+        written.push({ path, sha: (res && res.sha) || '' });
+        uploaded++;
+        if (rels.length > 1) btn.textContent = `上传 ${uploaded}/${rels.length}…`;
+      });
+      for (const rel of rels) finalBody += `\n\n![图](${rel})`;
+      await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(buildFrontmatter({ type, tags, source }, finalBody)), sha);
+    } catch (err) {
+      // 写 md 失败 → 回滚刚上传的图片，避免仓库里堆孤儿文件
+      await Promise.all(written.map(w => (w.sha ? DiaryAPI.deleteFile(w.path, w.sha).catch(() => {}) : null)));
+      throw err;
     }
-    DiaryAPI.invalidateImages(writtenImages);
-    await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(buildFrontmatter({ type, tags, source }, finalBody)), sha);
+    DiaryAPI.invalidateImages(written.map(w => w.path));
     if (state.editing) await cleanupOrphanImages(stamp, year, finalBody);
     closeEditor(true);
     toast('已保存 ✓', true);
@@ -622,8 +649,19 @@ function bindEvents() {
   });
   $('#cameraBtn').addEventListener('click', () => $('#cameraInput').click());
   $('#albumBtn').addEventListener('click', () => $('#albumInput').click());
-  $('#cameraInput').addEventListener('change', e => { onFilesPicked(e.target.files); e.target.value = ''; });
-  $('#albumInput').addEventListener('change', e => { onFilesPicked(e.target.files); e.target.value = ''; });
+  /* 关键：先把 FileList 快照成数组再清空 value。
+     直接传 e.target.files 给 async 函数会踩坑——value='' 会让这个 live FileList 变空，
+     异步循环只能拿到第一张，表现就是「一次只能加一张图」。 */
+  const bindPick = sel => {
+    const input = $(sel);
+    input.addEventListener('change', () => {
+      const picked = Array.from(input.files || []);
+      input.value = '';
+      if (picked.length) onFilesPicked(picked);
+    });
+  };
+  bindPick('#cameraInput');
+  bindPick('#albumInput');
   $('#imgStrip').addEventListener('click', e => {
     const x = e.target.closest('.img-preview-x');
     if (x) {

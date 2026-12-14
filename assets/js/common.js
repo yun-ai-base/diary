@@ -318,6 +318,21 @@ function buildImageSequence(list) {
   return seq;
 }
 
+/* ---------- 并发池：限制 N 个任务同时进行，结果按索引返回 ---------- */
+async function mapPool(items, limit, fn) {
+  const list = Array.from(items);
+  const results = new Array(list.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const i = cursor++;
+      results[i] = await fn(list[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+  return results;
+}
+
 /* ---------- 本地时间格式化 ---------- */
 function pad2(n) { return String(n).padStart(2, '0'); }
 
