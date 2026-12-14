@@ -220,7 +220,9 @@ function autoFormat(rawText) {
   return { formattedText, suggestedTags };
 }
 
-/* ---------- 图片压缩（手机照片/大图 → 控制仓库体积） ---------- */
+/* ---------- 图片压缩（手机照片/大图 → 控制仓库体积） ----------
+ * 返回 { blob, ext }。带透明通道的图输出 PNG（否则透明区域会被 JPEG 填成黑底），
+ * 其余输出 JPEG 控制体积。 */
 function compressImage(file, maxSize = 1600, quality = 0.8) {
   return new Promise((resolve, reject) => {
     if (!/^image\//.test(file.type)) return reject(new Error('不是图片文件'));
@@ -234,19 +236,36 @@ function compressImage(file, maxSize = 1600, quality = 0.8) {
           width = Math.round(width * scale);
           height = Math.round(height * scale);
         }
+        const alpha = hasAlphaChannel(img);
         const canvas = document.createElement('canvas');
         canvas.width = width; canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(b => {
           URL.revokeObjectURL(url);
-          b ? resolve(b) : reject(new Error('图片压缩失败'));
-        }, 'image/jpeg', quality);
-      } catch (e) { reject(e); }
+          if (!b) return reject(new Error('图片压缩失败'));
+          resolve({ blob: b, ext: alpha ? 'png' : 'jpg' });
+        }, alpha ? 'image/png' : 'image/jpeg', quality);
+      } catch (e) { URL.revokeObjectURL(url); reject(e); }
     };
-    img.onerror = () => reject(new Error('图片无法读取'));
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片无法读取')); };
     img.src = url;
   });
+}
+
+/* 采样 24×24 判断图片是否真的带透明像素（整图 PNG 但不透明则仍走 JPEG） */
+function hasAlphaChannel(img) {
+  try {
+    const s = 24;
+    const c = document.createElement('canvas');
+    c.width = s; c.height = s;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, s, s);          // 透明底，画上去后查 alpha
+    ctx.drawImage(img, 0, 0, s, s);
+    const d = ctx.getImageData(0, 0, s, s).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+    return false;
+  } catch { return false; }             // 取不到像素时按不透明处理，走 JPEG
 }
 
 function fileToBase64(blob) {
@@ -348,10 +367,10 @@ function localTimeParts() {
   };
 }
 
-/* 计算该条目新图的起始编号：解析正文里已引用的 images/{stamp}-N.jpg 的最大 N，从 N+1 开始；无则从 1 */
+/* 计算该条目新图的起始编号：解析正文里已引用的 images/{stamp}-N.(jpg|png) 的最大 N，从 N+1 开始；无则从 1 */
 function nextImageIndex(body, stamp) {
   let maxN = 0;
-  const re = new RegExp(`images/${stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)\\.jpg`, 'g');
+  const re = new RegExp(`images/${stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)\\.(?:jpg|jpeg|png|webp)`, 'g');
   let m;
   while ((m = re.exec(body || ''))) maxN = Math.max(maxN, Number(m[1]));
   return maxN + 1;

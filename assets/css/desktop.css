@@ -861,8 +861,24 @@ code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.9em; bac
   opacity: 0;
   transition: all 0.4s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px;
+  max-width: 88vw;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.show.has-act { pointer-events: auto; }
+.toast-act {
+  background: rgba(165, 180, 252, 0.16);
+  border: 1px solid rgba(165, 180, 252, 0.45);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.2s, border-color 0.2s;
+}
+.toast-act:hover { background: rgba(165, 180, 252, 0.3); border-color: var(--accent); }
 
 /* ============ 窄窗口适配（桌面版仍可用，绝不破坏布局） ============ */
 @media (max-width: 860px) {

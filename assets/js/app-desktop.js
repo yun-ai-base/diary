@@ -14,7 +14,9 @@ const state = {
   editing: null,          // 正在编辑的条目（null = 新建）
   currentType: 'note',
   tags: new Set(),
-  newImages: [],          // [{ blob, url }]
+  newImages: [],          // [{ uid, blob, ext, url }]，uid 对应正文里的 img://uid 占位
+  imgSeq: 0,              // 配图占位序号
+  cursor: 0,              // 正文最近一次光标位置（配图插到这里）
   isLoading: false,
   expandedIds: new Set(), // 已手动展开的文字卡片 id，render 后恢复
   snapshot: null,         // 打开编辑器时的内容快照，用于未保存检测
@@ -41,10 +43,37 @@ function toast(msg, ok = false, persist = false) {
   const el = $('#toast');
   el.textContent = msg;
   el.classList.toggle('ok', ok);
+  el.classList.remove('has-act');
   el.classList.add('show');
   clearTimeout(toastTimer);
   if (persist) return;                    // 持久提示：由后续调用覆盖
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+/* 带动作按钮的提示（用于「删除可撤销」这类需要即时反悔的操作） */
+function toastAction(msg, label, onAct, ms = 5000) {
+  const el = $('#toast');
+  el.textContent = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  const btn = document.createElement('button');
+  btn.className = 'toast-act';
+  btn.type = 'button';
+  btn.textContent = label;
+  el.append(span, btn);
+  el.classList.remove('ok');
+  el.classList.add('show', 'has-act');
+  clearTimeout(toastTimer);
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(toastTimer);
+    el.classList.remove('show', 'has-act');
+  };
+  btn.addEventListener('click', () => { if (settled) return; done(); onAct(); });
+  toastTimer = setTimeout(done, ms);
+  return done;
 }
 
 /* ---------------- 登录 / 启动 ---------------- */
@@ -239,16 +268,91 @@ function updateStats() {
 }
 
 /* ---------------- 编辑器 ---------------- */
+/* ---- 草稿：写一半关页面/接电话/误刷新都不丢 ---- */
+const DRAFT_KEY = 'diary_draft';
+const IMG_TOKEN_RE = /!\[[^\]]*\]\(img:\/\/(\d+)\)/g;
+
+function readDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    if (!d) return null;
+    if (Date.now() - (d.at || 0) > 1000 * 60 * 60 * 24 * 30) { localStorage.removeItem(DRAFT_KEY); return null; }
+    return d;
+  } catch { return null; }
+}
+function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch {} }
+function saveDraft() {
+  if (state.editing) return;                       // 编辑已有条目不留草稿，避免和原文混淆
+  const raw = $('#editorBody').value;
+  const hadImages = /!\[[^\]]*\]\(img:\/\/\d+\)/.test(raw);   // 图片没法进 localStorage，恢复时要提醒
+  const body = raw.replace(IMG_TOKEN_RE, '').trim();
+  const tags = [...state.tags];
+  const source = $('#sourceInput').value.trim();
+  if (!body && !tags.length) { clearDraft(); return; }
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ body, tags, type: state.currentType, source, at: Date.now(), hadImages }));
+  } catch {}
+}
+function fmtDraftWhen(at) {
+  const d = new Date(at || Date.now());
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/* 在正文光标处插入文本（配图占位用） */
+function insertIntoBody(text) {
+  const el = $('#editorBody');
+  const cur = el.value;
+  let pos = (typeof state.cursor === 'number' && state.cursor >= 0 && state.cursor <= cur.length)
+    ? state.cursor : cur.length;
+  const before = cur.slice(0, pos);
+  const after = cur.slice(pos);
+  const lead = before && !/\n$/.test(before) ? '\n\n' : '';
+  const ins = lead + text + '\n';
+  el.value = before + ins + after;
+  const np = (before + ins).length;
+  state.cursor = np;
+  el.selectionStart = el.selectionEnd = np;
+  if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
+  if (!isMobileDevice()) el.focus();
+}
+
+/* 删掉某张图在正文里的占位（配图缩略图点 ✕ 时同步） */
+function removeImgToken(uid) {
+  const el = $('#editorBody');
+  el.value = el.value
+    .replace(new RegExp(`\\n*!\\[[^\\]]*\\]\\(img://${uid}\\)`, 'g'), '')
+    .replace(/\n{3,}/g, '\n\n');
+  state.cursor = Math.min(state.cursor, el.value.length);
+}
+
 function openEditor(entry) {
   state.editing = entry || null;
   state.newImages = [];
+  state.imgSeq = 0;
   state.tags = new Set(entry ? entry.tags : []);
   state.currentType = entry ? entry.type : 'note';
 
+  let initBody = entry ? entry.body : '';
+  let initSource = entry ? entry.source : '';
+  let restored = null;
+  if (!entry) {
+    const d = readDraft();
+    if (d && (d.body || (d.tags && d.tags.length))) {
+      if (confirm(`继续上次没写完的内容吗？\n（${fmtDraftWhen(d.at)}）`)) {
+        initBody = d.body || '';
+        initSource = d.source || '';
+        state.currentType = d.type || 'note';
+        state.tags = new Set(d.tags || []);
+        restored = d;
+      } else clearDraft();
+    }
+  }
+
   $('#editorTitle').textContent = entry ? '编辑灵感' : '新灵感';
   $('#saveBtn').textContent = entry ? '保存修改' : '保存';
-  $('#editorBody').value = entry ? entry.body : '';
-  $('#sourceInput').value = entry ? entry.source : '';
+  $('#editorBody').value = initBody;
+  $('#sourceInput').value = initSource;
   $('#tagInput').value = '';
 
   renderTypePicker();
@@ -256,11 +360,13 @@ function openEditor(entry) {
   renderImgStrip();
   $('#sourceRow').classList.toggle('hidden', state.currentType !== 'quote');
   state.snapshot = { body: $('#editorBody').value.trim(), source: $('#sourceInput').value.trim(), tags: [...state.tags], imgCount: state.newImages.length, type: state.currentType };
+  state.cursor = $('#editorBody').value.length;
   resetPreview();
   $('#editor').classList.remove('hidden');
   const sc = $('#editorScroll');
   if (sc) sc.scrollTop = 0;
   setTimeout(() => $('#editorBody').focus(), 60);
+  if (restored) toast(restored.hadImages ? '已恢复草稿 · 配图需重新添加' : '已恢复上次的草稿', true);
 }
 
 /* 预览切换：编辑/预览互斥显示 */
@@ -274,10 +380,30 @@ function togglePreview() {
   const preview = $('#editorPreview');
   const btn = $('#previewBtn');
   if (preview.classList.contains('hidden')) {
-    let html = renderMarkdown(body.value.trim() || '*（还没有内容）*', '') || '*（还没有内容）*';
+    const mdPath = state.editing ? state.editing.path : '';
+    let html = renderMarkdown(body.value.trim() || '*（还没有内容）*', mdPath) || '*（还没有内容）*';
     preview.innerHTML = html;
-    // 预览里不加载相对路径图（尚未上传或未加载），移除占位避免空块
-    preview.querySelectorAll('.md-img-rel').forEach(ph => ph.remove());
+    // 预览里把图片占位换成真图：本次新配的走 blob，已有图走缓存
+    preview.querySelectorAll('.md-img-rel').forEach(ph => {
+      const src = ph.dataset.src || '';
+      const m = /^img:\/\/(\d+)$/.exec(src);
+      if (m) {
+        const img = state.newImages.find(n => n.uid === Number(m[1]));
+        if (img) {
+          const el = document.createElement('img');
+          el.className = 'md-img'; el.src = img.url; el.alt = '';
+          ph.replaceWith(el);
+        } else ph.remove();
+        return;
+      }
+      if (!ph.dataset.mdPath) { ph.remove(); return; }
+      const abs = DiaryAPI.resolveImagePath(ph.dataset.mdPath, src);
+      DiaryAPI.getImageURL(abs).then(url => {
+        const el = document.createElement('img');
+        el.className = 'md-img'; el.src = url; el.alt = ph.dataset.alt || '';
+        ph.replaceWith(el);
+      }).catch(() => ph.remove());
+    });
     preview.classList.remove('hidden');
     body.classList.add('hidden');
     btn.textContent = '✎ 编辑';
@@ -300,7 +426,16 @@ function hasUnsavedChanges() {
 }
 
 function closeEditor(force = false) {
-  if (!force && hasUnsavedChanges() && !confirm('有未保存的内容，确定关闭吗？')) return;
+  if (!force) {
+    const had = hasUnsavedChanges();
+    if (state.editing) {
+      // 编辑已有条目没有草稿兜底，改动未保存要问一句
+      if (had && !confirm('改动还没保存，确定关闭吗？')) return;
+    } else {
+      saveDraft();                       // 新条目关掉就落草稿，下次打开可继续
+      if (had) toast('已存为草稿，下次点 ＋ 可继续');
+    }
+  }
   $('#editor').classList.add('hidden');
   $('#fileInput').value = '';
   state.newImages.forEach(n => URL.revokeObjectURL(n.url));
@@ -339,10 +474,10 @@ function addTag(tg) {
 }
 
 function renderImgStrip() {
-  $('#imgStrip').innerHTML = state.newImages.map((img, i) =>
+  $('#imgStrip').innerHTML = state.newImages.map(img =>
     `<div class="img-preview">
       <img src="${img.url}" alt="预览">
-      <button class="img-preview-x" data-i="${i}">✕</button>
+      <button class="img-preview-x" data-uid="${img.uid}">✕</button>
     </div>`
   ).join('');
 }
@@ -351,20 +486,27 @@ async function onFilesPicked(files) {
   const list = Array.from(files || []).filter(f => /^image\//.test(f.type));
   if (!list.length) return;
   const total = list.length;
-  let done = 0, added = 0;
+  let done = 0;
   if (total > 1) toast(`正在处理 ${total} 张图片…`, false, true);
-  await mapPool(list, 3, async file => {
-    try {
-      const blob = await compressImage(file);
-      state.newImages.push({ blob, url: URL.createObjectURL(blob) });
-      added++;
-    } catch { /* 单张失败不中断整批 */ }
+  // 并发压缩（限 3 路），结果按选择顺序返回，保证插图顺序不乱
+  const results = await mapPool(list, 3, async file => {
+    let r = null;
+    try { r = await compressImage(file); } catch { /* 单张失败不中断整批 */ }
     done++;
     if (total > 1) toast(`正在处理 ${done}/${total} 张…`, false, true);
+    return r;
   });
+  const tokens = [];
+  for (const r of results) {
+    if (!r) continue;
+    const uid = ++state.imgSeq;
+    state.newImages.push({ uid, blob: r.blob, ext: r.ext, url: URL.createObjectURL(r.blob) });
+    tokens.push(`![](img://${uid})`);
+  }
+  if (!tokens.length) { toast('图片处理失败，换张试试'); return; }
+  insertIntoBody(tokens.join('\n'));      // 插到正文光标处，而不是永远追加到末尾
   renderImgStrip();
-  if (!added) { toast('图片处理失败，换张试试'); return; }
-  toast(`已添加 ${added} 张图片${added < total ? `（${total - added} 张失败）` : ''}`, true);
+  toast(`已添加 ${tokens.length} 张图片${tokens.length < total ? `（${total - tokens.length} 张失败）` : ''}`, true);
 }
 
 async function saveEntry() {
@@ -393,23 +535,38 @@ async function saveEntry() {
     }
 
     const mdDir = `data/${year}`;
-    let finalBody = body;
 
-    // 上传新图片：编号从该条目已有图片后顺延，避免覆盖原图
+    // 正文里的 img://uid 占位 → 只上传被正文引用的图，并按出现顺序编号
+    const order = [];
+    let mm;
+    IMG_TOKEN_RE.lastIndex = 0;
+    while ((mm = IMG_TOKEN_RE.exec(body))) {
+      const u = Number(mm[1]);
+      if (!order.includes(u)) order.push(u);
+    }
+    const items = order.map(uid => state.newImages.find(n => n.uid === uid)).filter(Boolean);
     const imgStart = nextImageIndex(state.editing ? state.editing.body : '', stamp);
-    const rels = state.newImages.map((_, i) => `images/${stamp}-${imgStart + i}.jpg`);
+    const relOf = new Map();
+    items.forEach((img, i) => relOf.set(img.uid, `images/${stamp}-${imgStart + i}.${img.ext || 'jpg'}`));
+
     const written = [];
     let uploaded = 0;
+    let finalBody;
     try {
-      if (rels.length > 1) btn.textContent = `上传 0/${rels.length}…`;
-      await mapPool(rels, 3, async (rel, i) => {
+      if (items.length > 1) btn.textContent = `上传 0/${items.length}…`;
+      await mapPool(items, 3, async img => {
+        const rel = relOf.get(img.uid);
         const path = `${mdDir}/${rel}`;
-        const res = await DiaryAPI.writeFile(path, await fileToBase64(state.newImages[i].blob));
+        const res = await DiaryAPI.writeFile(path, await fileToBase64(img.blob));
         written.push({ path, sha: (res && res.sha) || '' });
         uploaded++;
-        if (rels.length > 1) btn.textContent = `上传 ${uploaded}/${rels.length}…`;
+        if (items.length > 1) btn.textContent = `上传 ${uploaded}/${items.length}…`;
       });
-      for (const rel of rels) finalBody += `\n\n![图](${rel})`;
+      // 占位替换成真实相对路径；被用户从正文里删掉的占位对应图不会上传
+      finalBody = body.replace(IMG_TOKEN_RE, (m0, u) => {
+        const rel = relOf.get(Number(u));
+        return rel ? `![图](${rel})` : '';
+      }).replace(/\n{3,}/g, '\n\n').trim();
 
       const mdText = buildFrontmatter({ type, tags, source }, finalBody);
       await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(mdText), sha);
@@ -421,6 +578,7 @@ async function saveEntry() {
     DiaryAPI.invalidateImages(written.map(w => w.path));
 
     if (state.editing) await cleanupOrphanImages(stamp, year, finalBody);
+    clearDraft();
 
     closeEditor(true);
     toast('已保存 ✓', true);
@@ -462,21 +620,40 @@ async function cleanupOrphanImages(stamp, year, body) {
   } catch { /* 清理失败不阻塞主流程 */ }
 }
 
-async function deleteEntry(entry) {
+function deleteEntry(entry) {
   const t = typeInfo(entry.type);
-  if (!confirm(`删除这条「${t.label}」吗？不可恢复。`)) return;
-  try {
-    await DiaryAPI.deleteFile(entry.path, entry.sha);
-    // 删除关联图片
-    const files = await DiaryAPI.listAll();
-    const dir = entry.path.replace(/\/[^/]+$/, '');
-    const base = entry.name.replace(/\.md$/, '');
-    const doomed = files.filter(f => f.path.startsWith(dir + '/images/') && f.path.includes(base + '-'));
-    await Promise.all(doomed.map(f => DiaryAPI.deleteFile(f.path, f.sha).catch(() => {})));
-    DiaryAPI.invalidateImages(doomed.map(f => f.path));
-    toast('已删除', true);
-    await loadData();
-  } catch (err) { toast('删除失败：' + err.message); }
+  if (!confirm(`删除这条「${t.label}」吗？\n5 秒内可以撤销。`)) return;
+
+  const at = state.entries.indexOf(entry);
+  state.entries = state.entries.filter(e => e.path !== entry.path);
+  render();
+
+  let cancelled = false;
+  toastAction('已删除', '撤销', () => {
+    cancelled = true;
+    state.entries.splice(at < 0 ? state.entries.length : at, 0, entry);
+    state.entries.sort((a, b) => b.name.localeCompare(a.name));
+    render();
+    toast('已恢复', true);
+  }, 5000);
+
+  // 5 秒后才真正删仓库文件，期间撤销零成本
+  setTimeout(async () => {
+    if (cancelled) return;
+    try {
+      await DiaryAPI.deleteFile(entry.path, entry.sha);
+      state.mdPaths.delete(entry.path);
+      const files = await DiaryAPI.listAll();
+      const dir = entry.path.replace(/\/[^/]+$/, '');
+      const base = entry.name.replace(/\.md$/, '');
+      const doomed = files.filter(f => f.path.startsWith(dir + '/images/') && f.path.includes(base + '-'));
+      await Promise.all(doomed.map(f => DiaryAPI.deleteFile(f.path, f.sha).catch(() => {})));
+      DiaryAPI.invalidateImages(doomed.map(f => f.path));
+    } catch (err) {
+      toast('删除失败：' + err.message);
+      await loadData();                 // 拉回仓库真实状态，界面不留幻觉
+    }
+  }, 5200);
 }
 
 /* ---------------- 图片灯箱（跨卡片全局序列，左右切换） ---------------- */
@@ -668,12 +845,29 @@ function bindEvents() {
   $('#imgStrip').addEventListener('click', e => {
     const x = e.target.closest('.img-preview-x');
     if (x) {
-      const i = Number(x.dataset.i);
-      URL.revokeObjectURL(state.newImages[i].url);
-      state.newImages.splice(i, 1);
+      const uid = Number(x.dataset.uid);
+      const idx = state.newImages.findIndex(n => n.uid === uid);
+      if (idx >= 0) {
+        URL.revokeObjectURL(state.newImages[idx].url);
+        state.newImages.splice(idx, 1);
+      }
+      removeImgToken(uid);          // 同步清掉正文里的占位，别留死链
       renderImgStrip();
     }
   });
+
+  // 记录光标位置（配图插到这里），并自动存草稿
+  const bodyEl = $('#editorBody');
+  const trackCursor = () => { state.cursor = bodyEl.selectionStart ?? bodyEl.value.length; };
+  ['keyup', 'click', 'select', 'focus'].forEach(ev => bodyEl.addEventListener(ev, trackCursor));
+  let draftTimer = null;
+  const queueDraft = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => { if (!$('#editor').classList.contains('hidden')) saveDraft(); }, 800);
+  };
+  bodyEl.addEventListener('input', () => { trackCursor(); queueDraft(); });
+  $('#sourceInput').addEventListener('input', queueDraft);
+  window.addEventListener('pagehide', () => { if (!$('#editor').classList.contains('hidden')) saveDraft(); });
 
   // 拖拽上传
   const dropHint = $('#dropHint');
@@ -792,9 +986,25 @@ function bindEvents() {
   $('#settingsClose').addEventListener('click', closeSettings);
   $('#settingsSave').addEventListener('click', saveSettings);
   $('#settingsClear').addEventListener('click', clearSettings);
-  $('#goMobile').addEventListener('click', () => {
-    location.href = location.href.replace(/index\.html?$/, 'index-mobile.html');
+  $('#goMobile').addEventListener('click', e => {
+    e.preventDefault();
+    try { localStorage.setItem('diary_view', 'mobile'); } catch {}
+    location.href = viewUrl('index-mobile.html');
   });
+  $('#resetView').addEventListener('click', e => {
+    e.preventDefault();
+    try { localStorage.removeItem('diary_view'); } catch {}
+    location.reload();
+  });
+}
+
+/* 当前目录下的视图地址（兼容 /diary/ 这种省略文件名的访问） */
+function viewUrl(file) {
+  const u = new URL(location.href);
+  let p = u.pathname.replace(/index(-mobile)?\.html?$/i, '');
+  if (!/\/$/.test(p)) p += '/';
+  u.pathname = p + file;
+  return u.href;
 }
 
 function closeAllMenus() {

@@ -6,8 +6,23 @@
 <meta name="theme-color" content="#0f172a">
 <title>剪影 · 灵感收藏</title>
 <script>
-/* 移动端自动分流到移动版（桌面版 / 移动版各自独立优化，互不妥协） */
-(function(){var m=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)||innerWidth<768;if(m){location.replace(location.href.replace(/index\.html?$/,'index-mobile.html'));}})();
+/* 设备分流：只看设备类型，不看窗口宽度（桌面浏览器拖窄窗口不该被踢到移动版）。
+   手动切换结果存在 localStorage.diary_view，两版用同一套判定，避免来回跳转死循环。 */
+(function(){
+  try{
+    var ua = navigator.userAgent || '';
+    var tablet = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+    var phone = !tablet && /Android.*Mobile|iPhone|iPod|Windows Phone|IEMobile/i.test(ua);
+    var want = localStorage.getItem('diary_view') || (phone ? 'mobile' : 'desktop');
+    if (want === 'mobile' && !/index-mobile\.html$/.test(location.pathname)) {
+      var u = new URL(location.href);
+      var p = u.pathname.replace(/index(-mobile)?\.html?$/i, '');
+      if (!/\/$/.test(p)) p += '/';
+      u.pathname = p + 'index-mobile.html';
+      location.replace(u.href);
+    }
+  }catch(e){}
+})();
 </script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/css/desktop.css">
@@ -134,7 +149,7 @@
       </div>
       <hr class="sep">
       <p class="dialog-sub">数据仓库：<code>yun-ai-base/diary-data</code>（私有）</p>
-      <p class="dialog-sub">移动端：<a href="index-mobile.html" id="goMobile">切换到移动版 →</a></p>
+      <p class="dialog-sub">移动端：<a href="index-mobile.html" id="goMobile">切换到移动版 →</a>　<a href="#" id="resetView">跟随设备自动</a></p>
       <p id="settingsMsg" class="login-msg"></p>
     </div>
   </div>
