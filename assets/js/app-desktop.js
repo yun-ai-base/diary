@@ -552,6 +552,7 @@ async function saveEntry() {
     const written = [];
     let uploaded = 0;
     let finalBody;
+    let leftover = 0;
     try {
       if (items.length > 1) btn.textContent = `上传 0/${items.length}…`;
       await mapPool(items, 3, async img => {
@@ -567,6 +568,8 @@ async function saveEntry() {
         const rel = relOf.get(Number(u));
         return rel ? `![图](${rel})` : '';
       }).replace(/\n{3,}/g, '\n\n').trim();
+      // 兜底：正文里若还残留 img://（标记被别的操作改坏），不能静默丢图
+      leftover = (finalBody.match(/img:\/\//g) || []).length;
 
       const mdText = buildFrontmatter({ type, tags, source }, finalBody);
       await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(mdText), sha);
@@ -581,7 +584,7 @@ async function saveEntry() {
     clearDraft();
 
     closeEditor(true);
-    toast('已保存 ✓', true);
+    toast(leftover ? `已保存 · ${leftover} 处图片标记异常，那张图没传上去` : '已保存 ✓', true);
     await loadData();
   } catch (err) {
     toast('保存失败：' + err.message);
@@ -827,6 +830,7 @@ function bindEvents() {
     if (!text) { toast('先写点内容，再自动排版'); return; }
     const { formattedText, suggestedTags } = autoFormat(text);
     $('#editorBody').value = formattedText;
+    state.cursor = formattedText.length;      // 排版后光标回到末尾，免得之后配图插错位置
     suggestedTags.forEach(tg => state.tags.add(tg));
     renderTagChips();
     toast('已自动排版 ✨', true);

@@ -126,10 +126,12 @@ const TOPIC_LEXICON = [
   '哲学', '自然', '艺术', '科技', '编程', '代码', '城市', '孤独', '自由', '时间',
 ];
 
-/* 把一段文字切成句子（按句末标点） */
+/* 把一段文字切成句子（按句末标点）
+   注意：半角 ! ? 只有后面跟空白或到结尾才断句，否则会切断 markdown 图片/链接语法
+   里的 ![](…) 和 URL 中的 ! ?，导致图片标记残废 */
 function splitSentences(text) {
   const norm = text.replace(/\s*\n+\s*/g, '\n');
-  return norm.split(/(?<=[。！？!?…])\s*/).map(s => s.trim()).filter(Boolean);
+  return norm.split(/(?<=[。！？…])\s*|(?<=[!?])(?=\s|$)\s*/).map(s => s.trim()).filter(Boolean);
 }
 
 /* 句子是否像「金句」：短 且 带引号/感叹/问号 */
@@ -156,43 +158,80 @@ function extractInlineList(line) {
   return found.length >= 2 ? found : null;
 }
 
+/* 整行就是 markdown 结构（图片 / 标题 / 引用 / 列表 / 水平线 / 纯链接）→ 自动排版必须原样保留，
+   否则 ![](…) 会被当成普通句子改写，图片标记损坏后整张图上传不上去 */
+const MD_RAW_LINE = /^\s*(?:!\[[^\]]*\]\([^)]+\)|#{1,6}\s|>|[-*+]\s|\d+[.)]\s|(?:-{3,}|\*{3,}|_{3,})\s*$|\[[^\]]+\]\([^)]+\)\s*$)/;
+
 /* 主函数：文字 → 结构化 markdown + 标签建议 */
 function autoFormat(rawText) {
   const input = (rawText || '').trim();
   if (!input) return { formattedText: '', suggestedTags: [] };
 
-  const blocks = [];   // { type:'text'|'quote'|'list', text?/items? }
+  const blocks = [];   // { type:'text'|'quote'|'list'|'raw', text?/items? }
   let cur = [];        // 普通句子缓冲
   let curList = null;  // 当前列表项缓冲
 
   const flushText = () => { if (cur.length) { blocks.push({ type: 'text', text: cur.join('') }); cur = []; } };
   const flushList = () => { if (curList) { blocks.push({ type: 'list', items: curList }); curList = null; } };
+  /* 连续的原样行要拼回同一块：否则一个 3 项列表会被空行拆成 3 个独立列表，代码块也会被拆断 */
+  const pushRaw = text => {
+    flushText(); flushList();
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === 'raw') last.text += '\n' + text;
+    else blocks.push({ type: 'raw', text });
+  };
 
-  for (const sentence of splitSentences(input)) {
-    /* 句内多个编号 → 拆成列表块 */
-    const inline = extractInlineList(sentence);
-    if (inline) {
-      flushText(); flushList();
-      blocks.push({ type: 'list', items: inline });
+  /* 一段普通文字 → 句子级的结构化（原来直接跑在整篇上） */
+  const runSentences = chunk => {
+    for (const sentence of splitSentences(chunk)) {
+      /* 句内多个编号 → 拆成列表块 */
+      const inline = extractInlineList(sentence);
+      if (inline) {
+        flushText(); flushList();
+        blocks.push({ type: 'list', items: inline });
+        continue;
+      }
+      if (isListItem(sentence)) {
+        flushText();
+        if (!curList) curList = [];
+        curList.push(sentence.replace(/^[-•]\s*/, ''));
+        continue;
+      }
+      if (isGoldenLine(sentence)) {
+        flushText(); flushList();
+        blocks.push({ type: 'quote', text: sentence });
+        continue;
+      }
+      /* 普通句子：攒 2~3 句成一段 */
+      flushList();
+      cur.push(sentence);
+      if (cur.length >= 3) { blocks.push({ type: 'text', text: cur.join('') }); cur = []; }
+    }
+  };
+
+  /* 按行拆：markdown 结构行与代码围栏原样保留，其余行攒成普通段落再排版 */
+  let plain = [];
+  let inCode = false;
+  const flushPlain = () => {
+    if (!plain.length) return;
+    const chunk = plain.join('\n');
+    plain = [];
+    runSentences(chunk);
+  };
+
+  for (const line of input.split('\n')) {
+    if (/^\s*```/.test(line)) {          // 代码围栏开/闭，围栏内一律不动
+      flushPlain();
+      pushRaw(line.trimEnd());
+      inCode = !inCode;
       continue;
     }
-    if (isListItem(sentence)) {
-      flushText();
-      if (!curList) curList = [];
-      curList.push(sentence.replace(/^[-•]\s*/, ''));
-      continue;
-    }
-    if (isGoldenLine(sentence)) {
-      flushText(); flushList();
-      blocks.push({ type: 'quote', text: sentence });
-      continue;
-    }
-    /* 普通句子：攒 2~3 句成一段 */
-    flushList();
-    cur.push(sentence);
-    if (cur.length >= 3) { blocks.push({ type: 'text', text: cur.join('') }); cur = []; }
+    if (inCode) { flushPlain(); pushRaw(line); continue; }
+    if (MD_RAW_LINE.test(line)) { flushPlain(); pushRaw(line.trimEnd()); continue; }
+    plain.push(line);
   }
-  flushText(); flushList();
+  flushPlain(); flushText(); flushList();
+
   if (!blocks.length) blocks.push({ type: 'text', text: input });
 
   /* 渲染成 markdown */
@@ -208,8 +247,14 @@ function autoFormat(rawText) {
   for (const w of TOPIC_LEXICON) {
     if (input.includes(w)) freq[w] = (freq[w] || 0) + 1;
   }
-  /* 额外：统计非词库词频，超过 2 次也建议 */
-  const allTokens = input.replace(/[，。！？；：、""''（）《》\s]/g, ' ').split(/\s+/).filter(Boolean);
+  /* 额外：统计非词库词频，超过 2 次也建议（markdown 语法和图片地址不参与，否则会推荐 "```" 之类） */
+  const allTokens = input
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/[[\]`#>*_~()!]/g, ' ')
+    .replace(/[，。！？；：、""''（）《》\s]/g, ' ')
+    .split(/\s+/)
+    .filter(t => t && /[\u4e00-\u9fa5a-zA-Z0-9]/.test(t));
   const wordCount = {};
   for (const tk of allTokens) {
     if (tk.length >= 2) wordCount[tk] = (wordCount[tk] || 0) + 1;
@@ -337,18 +382,28 @@ function buildImageSequence(list) {
   return seq;
 }
 
-/* ---------- 并发池：限制 N 个任务同时进行，结果按索引返回 ---------- */
+/* ---------- 并发池：限制 N 个任务同时进行，结果按索引返回 ----------
+ * 单个任务失败不会让 Promise.all 提前 reject（否则其余 worker 还在跑，
+ * 调用方回滚时删不到后完成的文件，仓库里就留下一堆孤儿图）。
+ * 全部任务结束后才抛出第一个错误。 */
 async function mapPool(items, limit, fn) {
   const list = Array.from(items);
   const results = new Array(list.length);
+  const errors = [];
   let cursor = 0;
   const worker = async () => {
     while (cursor < list.length) {
       const i = cursor++;
-      results[i] = await fn(list[i], i);
+      try {
+        results[i] = await fn(list[i], i);
+      } catch (e) {
+        errors.push(e);
+        results[i] = undefined;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+  if (errors.length) throw errors[0];
   return results;
 }
 
