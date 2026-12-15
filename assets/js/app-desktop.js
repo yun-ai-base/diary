@@ -523,12 +523,11 @@ async function saveEntry() {
     const tags = [...state.tags];
     const source = $('#sourceInput').value.trim();
 
-    let stamp, year, sha;
+    let stamp, year;
     if (state.editing) {
       const m = state.editing.name.match(/^(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.md$/);
       stamp = m[1] + (m[2] ? '-' + m[2] : '');
       year = state.editing.name.slice(0, 4);
-      sha = state.editing.sha;
     } else {
       stamp = await uniqueStamp();
       year = stamp.slice(0, 4);
@@ -549,38 +548,35 @@ async function saveEntry() {
     const relOf = new Map();
     items.forEach((img, i) => relOf.set(img.uid, `images/${stamp}-${imgStart + i}.${img.ext || 'jpg'}`));
 
-    const written = [];
-    let uploaded = 0;
-    let finalBody;
-    let leftover = 0;
-    try {
-      if (items.length > 1) btn.textContent = `上传 0/${items.length}…`;
-      await mapPool(items, 3, async img => {
-        const rel = relOf.get(img.uid);
-        const path = `${mdDir}/${rel}`;
-        const res = await DiaryAPI.writeFile(path, await fileToBase64(img.blob));
-        written.push({ path, sha: (res && res.sha) || '' });
-        uploaded++;
-        if (items.length > 1) btn.textContent = `上传 ${uploaded}/${items.length}…`;
-      });
-      // 占位替换成真实相对路径；被用户从正文里删掉的占位对应图不会上传
-      finalBody = body.replace(IMG_TOKEN_RE, (m0, u) => {
-        const rel = relOf.get(Number(u));
-        return rel ? `![图](${rel})` : '';
-      }).replace(/\n{3,}/g, '\n\n').trim();
-      // 兜底：正文里若还残留 img://（标记被别的操作改坏），不能静默丢图
-      leftover = (finalBody.match(/img:\/\//g) || []).length;
+    // 占位替换成真实相对路径；被用户从正文里删掉的占位对应图不会上传
+    const finalBody = body.replace(IMG_TOKEN_RE, (m0, u) => {
+      const rel = relOf.get(Number(u));
+      return rel ? `![图](${rel})` : '';
+    }).replace(/\n{3,}/g, '\n\n').trim();
+    // 兜底：正文里若还残留 img://（标记被别的操作改坏），不能静默丢图
+    const leftover = (finalBody.match(/img:\/\//g) || []).length;
 
-      const mdText = buildFrontmatter({ type, tags, source }, finalBody);
-      await DiaryAPI.writeFile(`${mdDir}/${stamp}.md`, utf8ToBase64(mdText), sha);
-    } catch (err) {
-      // 写 md 失败 → 回滚刚上传的图片，避免仓库堆孤儿文件
-      await Promise.all(written.map(w => (w.sha ? DiaryAPI.deleteFile(w.path, w.sha).catch(() => {}) : null)));
-      throw err;
-    }
-    DiaryAPI.invalidateImages(written.map(w => w.path));
+    // 图片 + md + 编辑时的孤儿图清理，全部合并进同一个 commit（原子：要么全成，要么全不成）
+    const b64s = await Promise.all(items.map(img => fileToBase64(img.blob)));
+    const files = items.map((img, i) => ({
+      path: `${mdDir}/${relOf.get(img.uid)}`,
+      contentBase64: b64s[i],
+    }));
+    files.push({
+      path: `${mdDir}/${stamp}.md`,
+      contentBase64: utf8ToBase64(buildFrontmatter({ type, tags, source }, finalBody)),
+    });
+    const deletes = state.editing ? await orphanImagesOf(stamp, year, finalBody) : [];
+    const uploadedPaths = items.map(img => `${mdDir}/${relOf.get(img.uid)}`);
 
-    if (state.editing) await cleanupOrphanImages(stamp, year, finalBody);
+    if (files.length > 1) btn.textContent = `上传 0/${items.length}…`;
+    await DiaryAPI.writeBatch({
+      files, deletes,
+      message: `${state.editing ? '✎' : '✍'} ${mdDir}/${stamp}.md`,
+      onProgress: (d, t) => { if (t > 1) btn.textContent = d >= t ? '提交中…' : `上传 ${Math.min(d, items.length)}/${items.length}…`; },
+    });
+    DiaryAPI.invalidateImages([...uploadedPaths, ...deletes]);
+
     clearDraft();
 
     closeEditor(true);
@@ -607,8 +603,8 @@ async function uniqueStamp() {
   return stamp;
 }
 
-/* 编辑保存后，清理该条目下不再被引用的图片 */
-async function cleanupOrphanImages(stamp, year, body) {
+/* 编辑保存后，计算该条目下不再被引用的图片路径（随保存一起原子删除） */
+async function orphanImagesOf(stamp, year, body) {
   try {
     const kept = new Set();
     const mdDir = `data/${year}`;
@@ -617,10 +613,8 @@ async function cleanupOrphanImages(stamp, year, body) {
     }
     const files = await DiaryAPI.listAll();
     const prefix = `data/${year}/images/${stamp}-`;
-    await Promise.all(files
-      .filter(f => f.path.startsWith(prefix) && !kept.has(f.path))
-      .map(f => DiaryAPI.deleteFile(f.path, f.sha).catch(() => {})));
-  } catch { /* 清理失败不阻塞主流程 */ }
+    return files.filter(f => f.path.startsWith(prefix) && !kept.has(f.path)).map(f => f.path);
+  } catch { return []; }
 }
 
 function deleteEntry(entry) {
@@ -644,13 +638,13 @@ function deleteEntry(entry) {
   setTimeout(async () => {
     if (cancelled) return;
     try {
-      await DiaryAPI.deleteFile(entry.path, entry.sha);
-      state.mdPaths.delete(entry.path);
       const files = await DiaryAPI.listAll();
       const dir = entry.path.replace(/\/[^/]+$/, '');
       const base = entry.name.replace(/\.md$/, '');
       const doomed = files.filter(f => f.path.startsWith(dir + '/images/') && f.path.includes(base + '-'));
-      await Promise.all(doomed.map(f => DiaryAPI.deleteFile(f.path, f.sha).catch(() => {})));
+      // md + 全部配图一次原子删除（逐个并发 DELETE 会互相 409）
+      await DiaryAPI.writeBatch({ deletes: [entry.path, ...doomed.map(f => f.path)], message: `🗑 ${entry.path}` });
+      state.mdPaths.delete(entry.path);
       DiaryAPI.invalidateImages(doomed.map(f => f.path));
     } catch (err) {
       toast('删除失败：' + err.message);

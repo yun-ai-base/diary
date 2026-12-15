@@ -40,7 +40,10 @@ const DiaryAPI = {
   },
 
   async _req(method, path, { body, raw } = {}) {
-    const res = await fetch(this.BASE + path, { method, headers: this._authHeaders(), body: body ? JSON.stringify(body) : undefined });
+    // cache:'no-store' 必须加：GitHub API 响应头是 Cache-Control: private, max-age=60，
+    // 浏览器会缓存 GET（ref/树）60 秒 —— 保存后立刻读回旧 ref 会 422 "not a fast forward"，
+    // 保存后 loadData() 也会读到旧目录树，新条目/新图“看不见”。
+    const res = await fetch(this.BASE + path, { method, headers: this._authHeaders(), body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('Token 无效或无权限'), { status: res.status });
     if (!res.ok) {
       let msg = res.statusText;
@@ -69,6 +72,7 @@ const DiaryAPI = {
     const enc = encodeURIComponent(path);
     const res = await fetch(`${this.BASE}/repos/${this.OWNER}/${this.REPO}/contents/${enc}`, {
       headers: this._authHeaders({ Accept: 'application/vnd.github.raw' }),
+      cache: 'no-store',
     });
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('Token 无效或无权限'), { status: res.status });
     if (!res.ok) throw new Error('读取失败: ' + res.status);
@@ -125,6 +129,81 @@ const DiaryAPI = {
     if (sha) body.sha = sha;
     const r = await this._req('PUT', `/repos/${this.OWNER}/${this.REPO}/contents/${encodeURIComponent(path)}`, { body });
     return r.content || {};
+  },
+
+  /* ---- 原子批量提交：Blob 并发上传 → 一次 tree + commit + ref ----
+   * 为什么不用 Contents API 并发写：多个 PUT/DELETE /contents 同时发会互相
+   * 409（"is at <sha> but expected <sha>"），多图保存/多图删除必挂一半。
+   * 这里把 N 张图 + md（可选若干删除）合并成同一个 commit：
+   *   - 全部成功才推进分支；中途失败分支纹丝不动，不留孤儿文件
+   *   - 分支被别的会话抢先推进时，重读 head 自动重试
+   *   - files: [{ path, contentBase64 }]  deletes: [path] */
+  async writeBatch({ files = [], deletes = [], message, onProgress } = {}) {
+    const total = files.length;
+    let done = 0;
+    const tick = () => { done++; if (onProgress) { try { onProgress(done, total); } catch {} } };
+    // 1) 上传 blob（无 sha 竞争，可并发）
+    let written;
+    try {
+      written = await mapPool(files, 3, async f => {
+        const b = await this._req('POST', `/repos/${this.OWNER}/${this.REPO}/git/blobs`, {
+          body: { content: f.contentBase64, encoding: 'base64' },
+        });
+        tick();
+        return { path: f.path, sha: b.sha };
+      });
+    } catch (e) {
+      if (e.status === 403 || e.status === 404) return this._writeBatchFallback({ files, deletes, message, onProgress });
+      throw e;
+    }
+    // 2) 基于最新 head 生成 tree/commit，再 CAS 推进 ref
+    const entries = [
+      ...written.map(f => ({ path: f.path, mode: '100644', type: 'blob', sha: f.sha })),
+      ...deletes.map(p => ({ path: p, mode: '100644', type: 'blob', sha: null })),
+    ];
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const head = (await this._req('GET', `/repos/${this.OWNER}/${this.REPO}/git/ref/heads/${this.BRANCH}`)).object.sha;
+      const headCommit = await this._req('GET', `/repos/${this.OWNER}/${this.REPO}/git/commits/${head}`);
+      const tree = await this._req('POST', `/repos/${this.OWNER}/${this.REPO}/git/trees`, {
+        body: { base_tree: headCommit.tree.sha, tree: entries },
+      });
+      const commit = await this._req('POST', `/repos/${this.OWNER}/${this.REPO}/git/commits`, {
+        body: { message: message || '✎ diary update', tree: tree.sha, parents: [head] },
+      });
+      try {
+        await this._req('PATCH', `/repos/${this.OWNER}/${this.REPO}/git/refs/heads/${this.BRANCH}`, {
+          body: { sha: commit.sha, force: false },
+        });
+        return { commit: commit.sha, files: written };
+      } catch (e) {
+        // 422/409：非快进（分支被别的会话推进）→ 重读 head 重试
+        if (e.status !== 422 && e.status !== 409) throw e;
+        await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    throw new Error('保存冲突，请再点一次保存');
+  },
+
+  /* 仅当 token 不支持 Git Data API（403/404）时的降级：串行写 Contents API（串行不会 409） */
+  async _writeBatchFallback({ files, deletes, message, onProgress }) {
+    const out = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        await this.writeFile(files[i].path, files[i].contentBase64, undefined, message);
+        out.push({ path: files[i].path });
+        if (onProgress) { try { onProgress(i + 1, files.length); } catch {} }
+      }
+    } catch (e) {
+      for (const f of out) { try { await this._deleteByPath(f.path, message); } catch {} }
+      throw e;
+    }
+    for (const p of deletes) { try { await this._deleteByPath(p, message); } catch {} }
+    return { commit: '', files: out };
+  },
+
+  async _deleteByPath(path, message) {
+    const meta = await this._req('GET', `/repos/${this.OWNER}/${this.REPO}/contents/${encodeURIComponent(path)}?ref=${this.BRANCH}`);
+    await this.deleteFile(path, meta.sha, message);
   },
 
   /* ---- 删除文件 ---- */
