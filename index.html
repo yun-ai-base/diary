@@ -25,6 +25,7 @@
 })();
 </script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="assets/css/desktop.css">
 </head>
 <body>
@@ -79,6 +80,8 @@
         <div id="searchSuggest" class="search-suggest hidden"></div>
       </div>
       <select id="monthSelect" class="month-select" title="按月份跳转"></select>
+      <button id="memoryBtn" class="icon-btn" title="那年今日 / 随机回忆">🕰</button>
+      <button id="calendarBtn" class="icon-btn" title="日历足迹">📅</button>
       <button id="wallBtn" class="icon-btn" title="图片墙">▦</button>
       <button id="settingsBtn" class="icon-btn" title="设置">⚙</button>
     </div>
@@ -111,7 +114,8 @@
     </div>
     <div class="editor-scroll" id="editorScroll">
       <div class="type-picker" id="typePicker"></div>
-      <textarea id="editorBody" class="editor-body" placeholder="写点什么…&#10;支持 markdown：# 标题、**粗体**、*斜体*、&gt; 引用、```代码```"></textarea>
+      <div class="mood-row" id="moodRow" aria-label="今天的心情"></div>
+      <textarea id="editorBody" class="editor-body" placeholder="写点什么…&#10;支持 markdown：# 标题、**粗体**、*斜体*、&gt; 引用、```代码```&#10;也可以直接 Ctrl+V 粘贴截图"></textarea>
       <div id="editorPreview" class="editor-preview hidden"></div>
       <div class="meta-row">
         <div class="chips" id="tagChips"></div>
@@ -122,7 +126,12 @@
         <input id="sourceInput" class="field" placeholder="作者 / 书名 / 来源（名句类）" autocomplete="off">
       </div>
       <div class="img-strip" id="imgStrip"></div>
-      <div class="drop-hint" id="dropHint">拖拽图片到这里 · 或点「配图」选择（可多选）</div>
+      <div class="img-info hidden" id="imgInfo"></div>
+      <div class="cap-bar hidden" id="capBar">
+        <span class="cap-label">图片说明</span>
+        <input id="capInput" class="cap-input" type="text" maxlength="40" placeholder="给这张图写个说明（可选）" autocomplete="off">
+      </div>
+      <div class="drop-hint" id="dropHint">拖拽图片到这里 · 或点「配图」选择（可多选）· 支持粘贴截图</div>
     </div>
     <div class="editor-foot">
       <button class="btn-ghost" id="autoBtn">✨ 自动排版</button>
@@ -147,6 +156,7 @@
         <button class="btn-primary" id="settingsSave">保存设置</button>
         <button class="btn-danger" id="settingsClear">清除并退出</button>
       </div>
+      <button class="btn-ghost btn-block export-btn" id="exportBtn" type="button">⬇ 导出全部备份（zip）</button>
       <hr class="sep">
       <p class="dialog-sub">数据仓库：<code>yun-ai-base/diary-data</code>（私有）</p>
       <p class="dialog-sub">移动端：<a href="index-mobile.html" id="goMobile">切换到移动版 →</a>　<a href="#" id="resetView">跟随设备自动</a></p>
@@ -158,10 +168,13 @@
 <!-- ============ 图片灯箱 ============ -->
 <div id="lightbox" class="lightbox hidden">
   <img id="lightboxImg" alt="预览">
+  <div class="lightbox-cap" id="lightboxCap"></div>
+  <button class="lightbox-dl" id="lbDownload" title="下载这张图" type="button">⬇ 下载</button>
+  <button class="lightbox-close" id="lightboxClose" title="关闭">✕</button>
   <button class="lightbox-prev" id="lightboxPrev" title="上一张">‹</button>
   <button class="lightbox-next" id="lightboxNext" title="下一张">›</button>
   <div class="lightbox-count" id="lightboxCount"></div>
-  <button class="lightbox-close" id="lightboxClose">✕</button>
+  <div class="lightbox-strip hidden" id="lbStrip"></div>
 </div>
 
 <!-- ============ 图片墙（全屏覆盖） ============ -->
@@ -178,6 +191,7 @@
 
 <script src="assets/js/common.js"></script>
 <script src="assets/js/api.js"></script>
+<script src="assets/js/app-core.js"></script>
 <script src="assets/js/app-desktop.js"></script>
 </body>
 </html>

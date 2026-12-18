@@ -1,0 +1,14 @@
+{
+  "name": "剪影 · 灵感收藏",
+  "short_name": "剪影",
+  "description": "收集世界的灵感 · 只属于你的私人灵感收藏站",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

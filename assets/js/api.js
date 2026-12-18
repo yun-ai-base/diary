@@ -123,6 +123,12 @@ const DiaryAPI = {
     }
   },
 
+  /* ---- 读取单文件元信息（sha）：保存冲突检测用 ---- */
+  async getFileMeta(path) {
+    const meta = await this._req('GET', `/repos/${this.OWNER}/${this.REPO}/contents/${encodeURIComponent(path)}?ref=${this.BRANCH}`);
+    return { sha: meta.sha, size: meta.size };
+  },
+
   /* ---- 写文件：新建（无 sha） / 更新（带 sha） ---- */
   async writeFile(path, contentBase64, sha, message) {
     const body = { message: message || `✎ ${path}`, content: contentBase64 };
@@ -286,6 +292,8 @@ function buildEntry(file, text) {
     type: meta.type || 'note',
     tags: Array.isArray(meta.tags) ? meta.tags : [],
     source: meta.source || '',
+    mood: typeof meta.mood === 'string' ? meta.mood : '',
+    pinned: meta.pinned === true,
     time: fmtStamp(file.path),
   };
 }
