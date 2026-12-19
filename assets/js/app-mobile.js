@@ -26,11 +26,14 @@ async function boot() {
     await loadData();
     toast('已连接数据仓库', true);
   } catch (err) {
-    if (err.status === 401 || err.status === 403) {
-      $('#loginScreen').classList.remove('hidden');
-      $('#app').classList.add('hidden');
-      setLoginMsg('Token 无效或无权限');
-    } else toast('连接失败：' + err.message);
+    // 任何失败都要把登录屏亮出来（404/断网/跨域时原来两屏全 hidden → 白屏，没法重输 token）
+    $('#loginScreen').classList.remove('hidden');
+    $('#app').classList.add('hidden');
+    const st = $('#settings'); if (st) st.classList.add('hidden');
+    if (err.status === 401) setLoginMsg('Token 无效或已过期，请重新粘贴');
+    else if (err.status === 403) setLoginMsg('Token 无权限（或触发限流）：' + err.message);
+    else if (err.status === 404) setLoginMsg('找不到数据仓库 diary-data：请确认 token 已勾选该仓库的 Contents 读写权限');
+    else setLoginMsg('连接失败：' + (err.message || err));
   } finally { setLoading(false); }
 }
 
